@@ -1,0 +1,52 @@
+Ro3ds project config
+name: Ro3ds
+version: 0.1.0
+description: 3D block-world player and Lua Studio for Nintendo 3DS homebrew
+target: 3dsx
+
+build:
+  toolchain: devkitARM (devkitPro)
+  command: make
+  output: ro3ds.3dsx
+  install_to: sdmc:/3ds/ro3ds.3dsx
+  packages:
+    - 3ds-dev          # libctru, citro3d, citro2d, picasso, 3dsxtool
+    - 3ds-lua          # Lua for 3DS (or build Lua 5.4 into portlibs/3ds)
+
+graphics:
+  renderer: citro3d (PICA200)
+  stereoscopic_3d: true       # driven by the 3D depth slider
+  style: 2015-era classic block look (original assets only)
+
+screens:
+  top: 3D world, title scene, Studio viewport
+  bottom: 2015-style menus, Studio tools, on-screen log
+
+features:
+  first_run_username: true
+  random_splash_text: true
+  animated_menus: true
+  tutorial: in-app (see Tutorial on the main menu) plus TUTORIAL.md
+  studio:
+    lua_scripting: true
+    script_editor: swkbd multiline
+    run_in_place: true
+
+lua:
+  globals: [print, wait, task.wait, Vector3, Color3, Instance, workspace, game]
+  instances: [Part]
+  properties: [Name, Position, Size, Color, Anchored, Parent]
+  sandbox: io, os, package, debug removed
+
+places:
+  folder: sdmc:/3ds/ro3ds/places
+  export: .rbxlx
+  import: [.rbxlx, .rblxlx]     # .rblxlx is accepted as an alias
+  supported_content: Part (name, size, position, colour, anchored) and one Script
+
+storage:
+  username_file: sdmc:/3ds/ro3ds/user.txt
+
+controls:
+  play: {move: Circle Pad, jump: A, camera: L/R or C-Stick, back: START}
+  studio: {orbit: Circle Pad, zoom: L/R, move_part: D-pad, up_down: X/Y, pick_part: A/B}
