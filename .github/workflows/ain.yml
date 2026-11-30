@@ -1,0 +1,110 @@
+name: Build Ro3ds CIA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  cia:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout Ro3ds
+        uses: actions/checkout@v4
+
+      - name: Install build tools and 3DS Lua
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            git build-essential ca-certificates python3
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm 3ds-dev 3ds-lua || dkp-pacman -S --noconfirm 3ds-dev
+
+      - name: Build makerom and bannertool
+        run: |
+          git clone --depth 1 https://github.com/3DSGuy/Project_CTR.git /tmp/Project_CTR
+          make -C /tmp/Project_CTR/makerom -j$(nproc)
+          cp /tmp/Project_CTR/makerom/makerom /usr/local/bin/
+
+          git clone --recursive --depth 1 https://github.com/Steveice10/bannertool.git /tmp/bannertool
+          make -C /tmp/bannertool -j$(nproc)
+          BT_BIN=$(find /tmp/bannertool/output -type f -name "bannertool*" | head -n 1)
+          cp "$BT_BIN" /usr/local/bin/bannertool
+          chmod +x /usr/local/bin/bannertool
+
+      - name: Build ro3ds.cia
+        run: |
+          source /etc/profile
+          make -j$(nproc)
+
+          python3 -c '
+import struct, zlib
+
+def png(path, w, h, r, g, b):
+    row = bytes([r, g, b, 255]) * w
+    raw = b"".join(b"\x00" + row for _ in range(h))
+    def chunk(tag, data):
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+png("/tmp/icon.png", 48, 48, 245, 205, 48)
+png("/tmp/banner.png", 256, 128, 27, 117, 188)
+'
+
+          bannertool makebanner -i /tmp/icon.png -a /tmp/banner.png -o /tmp/banner.bnr
+          bannertool makesmdh -s "Ro3ds" -l "3D block-world player and Lua Studio" -p "Ro3ds" -i /tmp/icon.png -o /tmp/icon.icn
+
+          makerom -f cia -o ro3ds.cia \
+            -target t \
+            -exefslogo \
+            -elf ro3ds.elf \
+            -icon /tmp/icon.icn \
+            -banner /tmp/banner.bnr \
+            -rsf /dev/stdin << 'EOF'
+BasicInfo:
+  Title                   : Ro3ds
+  ProductCode             : CTR-P-R3DS
+  Logo                    : Nintendo
+
+RomFs:
+  RootPath                : romfs
+
+TitleInfo:
+  UniqueId                : 0x0FE3D
+  Category                : Application
+
+CardInfo:
+  MediaType               : Card1
+  MediaSize               : 128MB
+
+Option:
+  UseRomfs                : false
+  FreeProductCode         : true
+  EnableCrypt             : false
+  MediaFootPadding        : false
+
+ExeFs:
+  ReadOnly                : []
+  TextCompress            : false
+  DataCompress            : false
+
+SystemControlInfo:
+  SaveDataSize            : 0KB
+  RemasterVersion         : 0
+  StackSize               : 0x4000
+  Dependency              : []
+  CoreVersion             : 2
+  HandleTableSize         : 0x200
+  SystemMode              : 64MB
+  SystemModeExt           : Legacy
+EOF
+
+      - name: Upload ro3ds.cia
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro3ds-cia
+          path: ro3ds.cia
