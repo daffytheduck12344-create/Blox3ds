@@ -1,0 +1,89 @@
+name: Build CIA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install 3DS packages
+        run: |
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm 3ds-dev 3ds-lua || dkp-pacman -S --noconfirm 3ds-dev
+
+      - name: Compile ELF and 3DSX
+        run: |
+          source /etc/profile
+          make -j$(nproc)
+
+      - name: Download prebuilt makerom and bannertool
+        run: |
+          apt-get update && apt-get install -y curl unzip python3
+          curl -sL "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip" -o makerom.zip
+          unzip -o makerom.zip -d /usr/local/bin/
+          chmod +x /usr/local/bin/makerom
+
+          curl -sL "https://github.com/Steveice10/bannertool/releases/download/1.2.0/bannertool.zip" -o bannertool.zip
+          unzip -o bannertool.zip -d /tmp/bt
+          cp /tmp/bt/linux-x86_64/bannertool /usr/local/bin/
+          chmod +x /usr/local/bin/bannertool
+
+      - name: Package CIA
+        run: |
+          python3 -c '
+import struct, zlib
+def png(p, w, h, c):
+    row = bytes(c) * w
+    raw = b"".join(b"\x00" + row for _ in range(h))
+    chk = lambda t, d: struct.pack("!I", len(d)) + t + d + struct.pack("!I", zlib.crc32(t + d) & 0xffffffff)
+    open(p, "wb").write(b"\x89PNG\r\n\x1a\n" + chk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chk(b"IDAT", zlib.compress(raw)) + chk(b"IEND", b""))
+png("/tmp/icon.png", 48, 48, [245, 205, 48, 255])
+png("/tmp/banner.png", 256, 128, [27, 117, 188, 255])
+'
+          bannertool makebanner -i /tmp/icon.png -a /tmp/banner.png -o /tmp/banner.bnr
+          bannertool makesmdh -s "Ro3ds" -l "3D block-world player and Lua Studio" -p "Ro3ds" -i /tmp/icon.png -o /tmp/icon.icn
+
+          cat << 'EOF' > /tmp/ro3ds.rsf
+BasicInfo:
+  Title                   : Ro3ds
+  ProductCode             : CTR-P-R3DS
+  Logo                    : Nintendo
+TitleInfo:
+  UniqueId                : 0x0FE3D
+  Category                : Application
+Option:
+  UseRomfs                : false
+  FreeProductCode         : true
+  EnableCrypt             : false
+  MediaFootPadding        : false
+ExeFs:
+  ReadOnly                : []
+  TextCompress            : false
+  DataCompress            : false
+SystemControlInfo:
+  SaveDataSize            : 0KB
+  RemasterVersion         : 0
+  StackSize               : 0x4000
+  Dependency              : []
+  CoreVersion             : 2
+  HandleTableSize         : 0x200
+  SystemMode              : 64MB
+  SystemModeExt           : Legacy
+EOF
+
+          makerom -f cia -o ro3ds.cia -target t -exefslogo -elf ro3ds.elf -icon /tmp/icon.icn -banner /tmp/banner.bnr -rsf /tmp/ro3ds.rsf
+
+      - name: Upload CIA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro3ds-cia
+          path: ro3ds.cia
