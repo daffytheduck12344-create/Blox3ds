@@ -1,0 +1,143 @@
+name: Build CIA
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-cia:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install 3DS devkitPro, bannertool, makerom & Lua
+        run: |
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm 3ds-dev 3ds-lua || \
+          dkp-pacman -S --noconfirm 3ds-dev 3ds-portlibs-lua || \
+          dkp-pacman -S --noconfirm 3ds-dev
+
+          source /etc/profile
+          if ! command -v bannertool >/dev/null 2>&1 || ! command -v makerom >/dev/null 2>&1; then
+            mkdir -p /tmp/cia-tools && cd /tmp/cia-tools
+            if ! command -v bannertool >/dev/null 2>&1; then
+              BT_URL=$(curl -s https://api.github.com/repos/Steveice10/bannertool/releases/latest \
+                | grep -o '"browser_download_url": *"[^"]*linux[^"]*"' | head -n1 | cut -d'"' -f4)
+              curl -sL "$BT_URL" -o bannertool.tar.gz && tar -xzf bannertool.tar.gz
+              find . -type f -name "bannertool" -exec chmod +x {} \; -exec cp {} /usr/local/bin/ \;
+            fi
+            if ! command -v makerom >/dev/null 2>&1; then
+              MR_URL=$(curl -s https://api.github.com/repos/3DSGuy/Project_CTR/releases/latest \
+                | grep -o '"browser_download_url": *"[^"]*makerom[^"]*linux[^"]*"' | head -n1 | cut -d'"' -f4)
+              if [ -n "$MR_URL" ]; then
+                curl -sL "$MR_URL" -o makerom.tar.gz && tar -xzf makerom.tar.gz
+                find . -type f -name "makerom" -exec chmod +x {} \; -exec cp {} /usr/local/bin/ \;
+              fi
+            fi
+          fi
+
+      - name: Build 3DSX and CIA
+        run: |
+          source /etc/profile
+          make -j$(nproc)
+
+          python3 -c '
+import struct, zlib
+
+def write_png(path, w, h, rgba):
+    def chunk(tag, data):
+        buf = tag + data
+        return struct.pack("!I", len(data)) + buf + struct.pack("!I", zlib.crc32(buf) & 0xffffffff)
+    raw = b"".join(b"\x00" + rgba[y*w*4:(y+1)*w*4] for y in range(h))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+
+write_png("/tmp/banner.png", 256, 128, bytes([0x1B, 0x75, 0xBC, 0xFF]) * (256 * 128))
+write_png("/tmp/icon.png", 48, 48, bytes([0xF5, 0xCD, 0x30, 0xFF]) * (48 * 48))
+'
+
+          bannertool makebanner \
+            -i /tmp/icon.png \
+            -a /tmp/banner.png \
+            -o /tmp/banner.bnr
+
+          bannertool makesmdh \
+            -s "Ro3ds" \
+            -l "3D block-world player and Lua Studio for 3DS" \
+            -p "Ro3ds" \
+            -i /tmp/icon.png \
+            -o /tmp/icon.icn
+
+          # Ensure UniqueId is valid hex for makerom while mapping "0x0ft0gay"
+          UNIQUE_ID=$(python3 -c '
+import zlib
+raw = "0x0ft0gay"
+val = raw[2:] if raw.lower().startswith("0x") else raw
+try:
+    int(val, 16)
+    print(f"0x{val}")
+except ValueError:
+    h = 0x0F000 | (zlib.crc32(raw.encode()) & 0x0FFF)
+    print(f"0x{h:05X}")
+')
+
+          makerom -f cia -o ro3ds.cia \
+            -target t \
+            -exefslogo \
+            -elf ro3ds.elf \
+            -icon /tmp/icon.icn \
+            -banner /tmp/banner.bnr \
+            -rsf /dev/stdin << EOF
+BasicInfo:
+  Title                   : Ro3ds
+  ProductCode             : CTR-P-FT0G
+  Logo                    : Nintendo
+
+RomFs:
+  RootPath                : romfs
+
+TitleInfo:
+  UniqueId                : ${UNIQUE_ID}
+  Category                : Application
+
+CardInfo:
+  MediaType               : Card1
+  MediaSize               : 128MB
+
+Option:
+  UseRomfs                : false
+  FreeProductCode         : true
+  EnableCrypt             : false
+  MediaFootPadding        : false
+
+ExeFs:
+  ReadOnly                : []
+  TextCompress            : false
+  DataCompress            : false
+
+SystemControlInfo:
+  SaveDataSize            : 0KB
+  RemasterVersion         : 0
+  StackSize               : 0x4000
+  Dependency              : []
+  CoreVersion             : 2
+  HandleTableSize         : 0x200
+  SystemMode              : 64MB
+  SystemModeExt           : Legacy
+EOF
+
+      - name: Upload CIA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ro3ds-cia-0x0ft0gay
+          path: |
+            ro3ds.cia
+            ro3ds.3dsx
